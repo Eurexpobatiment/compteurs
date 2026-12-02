@@ -51,7 +51,8 @@ function lireCompteurs(docs) {
 }
 function releveDe(num, k, e) {
   return { date: asDate(e.date), per: asDate(k), num: num, index: numOuNull(e.index), conso: numOuNull(e.conso),
-    ctrl: e.ctrl || '', statut: e.statut || '', qui: e.qui || '', com: e.com || '', ancien: numOuNull(e.ancien), ts: e.ts || '', cle: k };
+    ctrl: e.ctrl || '', statut: e.statut || '', qui: e.qui || '', com: e.com || '', ancien: numOuNull(e.ancien), ts: e.ts || '', cle: k,
+    valPar: e.valPar || '', valLe: e.valLe || '' };
 }
 function lireReleves(docs) {
   const out = [];
@@ -77,7 +78,7 @@ function indexPrecedent(liste, per) {
 }
 /** Conso mensuelle « normale » : médiane des 12 dernières consos ≥ 0 (null si moins de 3). */
 function consoRef(liste, per) {
-  const c = liste.filter(r => r.per < per && r.conso !== null && r.conso >= 0 && !/suspect|Saut|baisse/i.test(r.ctrl || ''))
+  const c = liste.filter(r => r.per < per && r.conso !== null && r.conso >= 0 && !/suspect|Saut|baisse|validé/i.test(r.ctrl || ''))
     .slice(-12).map(r => r.conso);
   return c.length >= 3 ? median(c) : null;
 }
@@ -200,6 +201,27 @@ function preparerReleve(docs, p, now) {
   return { ok: true, id: doc.id, maj, compteur: etatCompteur(cpt, lireReleves([apres]).sort((a, b) => a.per - b.per), per) };
 }
 
+/**
+ * Validation par le service Bâtiment d'un « Saut confirmé » par le releveur : l'écart devient « Écart validé »
+ * (la conso est facturée sans alerte dans les devis). Une nouvelle saisie de l'index efface la validation.
+ * Retour : { ok:false, message } ou { ok:true, id, maj:{clé: entrée} }
+ */
+function validerEcart(docs, num, perIso, qui, now) {
+  now = now || new Date();
+  const doc = docs.find(d => String(d.num).trim() === String(num));
+  const per = asDate(perIso);
+  if (!doc || !per) return { ok: false, message: 'Relevé introuvable.' };
+  const k = cle(per), e = doc.r && doc.r[k];
+  if (!e || e.ctrl !== 'Saut confirmé') return { ok: false, message: 'Ce relevé n\'est pas (ou plus) un saut à valider.' };
+  qui = String(qui || '').trim() || 'Bâtiment';
+  return { ok: true, id: doc.id, maj: { [k]: Object.assign({}, e, { ctrl: 'Écart validé', valPar: qui, valLe: now.toISOString() }) } };
+}
+/** Libellé affiché d'un contrôle (la valeur enregistrée ne change pas). */
+function libCtrl(ctrl) {
+  if (ctrl === 'Saut confirmé') return 'Saut confirmé par le releveur – à valider';
+  return ctrl || '';
+}
+
 // ───────────────────────── Contrôles et historique
 function getControles(docs, perIso, now) {
   const per = asDate(perIso) || periodeDe(now || new Date());
@@ -210,19 +232,20 @@ function getControles(docs, perIso, now) {
     .sort((a, b) => (b.per - a.per) || (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0) || a.num.localeCompare(b.num, 'fr', { numeric: true }))
     .slice(0, 150)
     .map(r => ({ num: r.num, designation: cm[r.num].designation, localisation: cm[r.num].localisation, type: cm[r.num].type,
-      unite: cm[r.num].unite, per: iso(r.per), date: iso(r.date), index: r.index, conso: r.conso, ctrl: r.ctrl, com: r.com }));
+      unite: cm[r.num].unite, per: iso(r.per), date: iso(r.date), index: r.index, conso: r.conso, ctrl: r.ctrl, com: r.com, valPar: r.valPar || '', valLe: r.valLe || '' }));
   const faits = {}; rel.filter(r => +r.per === +per).forEach(r => faits[r.num] = r);
   const manquants = cpt.filter(c => c.actif && !faits[c.num]).map(c => ({ num: c.num, designation: c.designation, secteur: c.secteur, type: c.type }));
   const nonReleves = cpt.filter(c => c.actif && faits[c.num] && faits[c.num].index === null)
     .map(c => ({ num: c.num, designation: c.designation, type: c.type, statut: faits[c.num].statut, com: faits[c.num].com }));
-  return { periode: iso(per), signales, manquants, nonReleves };
+  const aValider = signales.filter(r => r.ctrl === 'Saut confirmé').length;
+  return { periode: iso(per), signales, manquants, nonReleves, aValider };
 }
 function getHistorique(docs, num) {
   const doc = docs.find(d => String(d.num).trim() === String(num));
   const c = doc ? lireCompteurs([doc])[0] : null;
   const l = doc ? lireReleves([doc]).sort((a, b) => a.per - b.per).slice(-25) : [];
   return { compteur: c, releves: l.map(r => ({ per: iso(r.per), date: iso(r.date), index: r.index, conso: r.conso,
-    statut: r.statut, ctrl: r.ctrl, qui: r.qui, com: r.com })) };
+    statut: r.statut, ctrl: r.ctrl, qui: r.qui, com: r.com, valPar: r.valPar, valLe: r.valLe })) };
 }
 
 // ───────────────────────── Synthèse eau / détection de fuites (Eau.gs)
@@ -432,7 +455,7 @@ function dvCalcul(docs, config, perIso, client, t) {
     'EAU FROIDE ADOUCIE': dvR(t.eau * t.coefAdoucie, 4), 'EAU CHAUDE ADOUCIE': dvR(t.eau * t.coefChaude, 4), 'GAZ': t.gaz,
   };
   let dateReleve = null;
-  const alertes = [], lieux = [], idx = {};
+  const alertes = [], aValider = [], lieux = [], idx = {};
   let n = 0;
   cfg.forEach(c => {
     const liste = byNum[c.num] || [];
@@ -440,14 +463,19 @@ function dvCalcul(docs, config, perIso, client, t) {
     const prev = indexPrecedent(liste, per);
     const iPrev = prev ? prev.index : null, iCur = cur ? cur.index : null;
     const notes = [];
-    let alerte = '', conso = null;
+    let alerte = '', avalider = '', conso = null;
     if (cur && cur.conso !== null && !isNaN(cur.conso)) conso = cur.conso;
-    else if (cur && cur.ctrl) alerte = cur.ctrl + ' (index ' + cur.index + ') – conso non comptée, à corriger dans « À vérifier »';
+    else if (cur && cur.ctrl) alerte = cur.ctrl + ' (index ' + cur.index + ') – conso non comptée, à corriger (onglet Contrôles)';
     else if (iCur !== null && iPrev !== null) conso = iCur - iPrev;
     if (!cur) notes.push('Non relevé');
     else if (cur.statut && cur.statut !== 'OK') notes.push(cur.statut);
-    if (cur && cur.ctrl && !alerte) alerte = cur.ctrl + ' – à vérifier';
+    if (cur && cur.ctrl && !alerte) {
+      if (cur.ctrl === 'Écart validé') notes.push('Écart validé' + (cur.valPar ? ' par ' + cur.valPar : ''));
+      else if (cur.ctrl === 'Changement compteur') notes.push('Changement compteur');
+      else avalider = libCtrl(cur.ctrl) + ' (conso comptée)';
+    }
     if (alerte) notes.unshift('⚠ ' + alerte);
+    else if (avalider) notes.unshift('⚠ ' + avalider);
     if (conso !== null && conso < 0) { notes.push('Conso négative ramenée à 0'); conso = 0; }
     if (c.remarque) notes.push(c.remarque);
     if (cur && cur.date && (!dateReleve || cur.date > dateReleve)) dateReleve = cur.date;
@@ -457,8 +485,9 @@ function dvCalcul(docs, config, perIso, client, t) {
     const prix = pu[c.cat] || 0;
     const ligne = { num: c.num, cat: c.cat, iPrev, iCur, conso, coef: c.coef || 1, qte,
       unite: c.cat === 'ELECTRICITE' || gaz ? 'kWh' : 'm³', uniteIdx: gaz ? 'm³' : (c.cat === 'ELECTRICITE' ? 'kWh' : 'm³'),
-      pu: prix, total: dvR(qte * prix, 2), notes: notes.join(' · '), alerte };
+      pu: prix, total: dvR(qte * prix, 2), notes: notes.join(' · '), alerte: alerte || avalider, compte: !alerte };
     if (alerte) alertes.push(c.lieu + ' – ' + c.cat + ' : ' + alerte);
+    else if (avalider) aValider.push({ num: c.num, per: iso(per), txt: c.lieu + ' – ' + c.cat + ' : ' + fmt(conso) + ' ' + (c.cat === 'ELECTRICITE' ? 'kWh' : 'm³') + ' (index ' + iCur + ')' });
     if (!(c.lieu in idx)) { idx[c.lieu] = lieux.length; lieux.push({ lieu: c.lieu, lignes: [], sousTotal: 0 }); }
     const L = lieux[idx[c.lieu]];
     L.lignes.push(ligne);
@@ -468,7 +497,7 @@ function dvCalcul(docs, config, perIso, client, t) {
   lieux.forEach(L => L.lignes.sort((a, b) => DV.CATS.indexOf(a.cat) - DV.CATS.indexOf(b.cat)));
   const totalHT = dvR(lieux.reduce((s, L) => s + L.sousTotal, 0), 2);
   const tva = dvR(totalHT * (t.tva || 0) / 100, 2);
-  return { perIso: iso(per), perLbl: dvMoisLbl(perIso), client, lieux, lignesCount: n, pu, tarifs: t, alertes,
+  return { perIso: iso(per), perLbl: dvMoisLbl(perIso), client, lieux, lignesCount: n, pu, tarifs: t, alertes, aValider,
     dateReleve: dateReleve ? frDate(dateReleve) : '', totalHT, tva, totalTTC: dvR(totalHT + tva, 2) };
 }
 function getDevisApercu(docs, config, perIso, client, tarifs) { return dvCalcul(docs, config, perIso, client, dvTarifsFusion(config, client, tarifs)); }
@@ -490,7 +519,7 @@ function donneesExport(docs) {
 }
 
 const Metier = { CFG, DV, asDate, iso, cle, periodeDe, nombre, lireCompteurs, lireReleves, parCompteur, indexPrecedent, consoRef,
-  etatCompteur, getInit, getPeriode, recalculer, preparerReleve, getControles, getHistorique, getEau, calculEau,
+  etatCompteur, getInit, getPeriode, recalculer, preparerReleve, validerEcart, libCtrl, getControles, getHistorique, getEau, calculEau,
   dvTousTarifs, dvTarifsFusion, dvSaveTarifs, dvListe, dvCompteurs, dvSaveCompteurs, dvHistorique, getDevisInit, dvCalcul,
   getDevisApercu, dvNumero, dvMoisLbl, donneesExport };
 if (typeof module !== 'undefined' && module.exports) module.exports = Metier; else root.Metier = Metier;

@@ -109,6 +109,10 @@ table.t tr.hl td{background:var(--amber-soft)}
 .spark i{width:4px;background:var(--blue);border-radius:1px;min-height:1px;opacity:.75}
 .tag{font-size:10.5px;padding:1px 6px;border-radius:10px;background:var(--red-soft);color:var(--red);font-weight:600;white-space:nowrap}
 .tag.m{background:var(--amber-soft);color:var(--amber)}
+.tag.ok{background:var(--green-soft);color:var(--green)}
+.acts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.dv-val{margin-top:8px;display:grid;gap:6px}
+.dv-val>div{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .muted{color:var(--muted)}
 .empty{color:var(--muted);text-align:center;padding:30px 0}
 .scroll{overflow-x:auto}
@@ -360,6 +364,19 @@ const API = {
     return { ok: true, compteur: r.compteur };
   },
 
+  validerEcart: async (num, per) => {
+    await pretDocs;
+    const r = M.validerEcart(DOCS, num, per, store.get('rc_qui') || 'Bâtiment');
+    if (!r.ok) throw new Error(r.message);
+    await ensureAuth();
+    const champs = [];
+    Object.keys(r.maj).forEach(k => champs.push(new F.FieldPath('r', k), r.maj[k]));
+    F.updateDoc(ref(r.id), ...champs).catch(e => toast('⚠ Validation n° ' + num + ' non enregistrée : ' + fbErr(e)));
+    const d = DOCS.find(x => x.id === r.id);
+    if (d) { d.r = Object.assign({}, d.r || {}); Object.keys(r.maj).forEach(k => d.r[k] = r.maj[k]); }
+    return { ok: true };
+  },
+
   getDevisInit: async () => {
     await pretDocs; await withTimeout(pretConfig, 15000, 'Paramètres des devis illisibles (pas de connexion ?).');
     const l = M.dvListe(DOCS, CONFIG);
@@ -448,6 +465,7 @@ function init(){
   $('#filtre').addEventListener('change', e => { S.filtre = e.target.value; store.set('rc_filtre', S.filtre); S.seul = null; renderReleve(); });
   $('#q').addEventListener('input', e => { S.q = e.target.value.trim().toLowerCase(); S.seul = null; renderReleve(); });
   document.addEventListener('click', e => {
+    const v = e.target.closest('.valid'); if (v) return validerEcart(v);
     const b = e.target.closest('.corr'); if (!b) return;
     corriger(b.dataset.num, b.dataset.per, b.dataset.date);
   });
@@ -635,7 +653,8 @@ function chargerCtrl(){
     const lig = (x, extra) => '<tr><td>' + esc(x.num) + '</td><td>' + esc(x.designation) + '<div class="muted" style="font-size:11.5px">' + esc(extra || '') + '</div></td>';
     let h = '<div class="kpis big"><div class="kpi"><span>Non relevés · ' + esc(moisL(d.periode)) + '</span><b>' + d.manquants.length + '</b></div>'
       + '<div class="kpi"><span>Relevés sans index</span><b>' + d.nonReleves.length + '</b></div>'
-      + '<div class="kpi"><span>Relevés signalés</span><b>' + d.signales.length + '</b></div><div class="kpi hide-sm" style="visibility:hidden"></div></div>';
+      + '<div class="kpi"><span>Relevés signalés</span><b>' + d.signales.length + '</b></div>'
+      + '<div class="kpi"><span>Écarts à valider</span><b>' + d.aValider + '</b></div></div>';
     if (d.manquants.length) {
       h += '<details class="sect mb"><summary><span class="chev">›</span>Restant à relever<span class="cnt">' + d.manquants.length + '</span></summary><div class="scroll" style="padding:0 12px 8px"><table class="t"><tbody>'
         + d.manquants.map(x => lig(x, x.secteur) + '<td><span class="chip ' + esc(x.type) + '">' + esc(x.type) + '</span></td></tr>').join('') + '</tbody></table></div></details>';
@@ -645,10 +664,11 @@ function chargerCtrl(){
         + d.nonReleves.map(x => lig(x, x.com) + '<td><span class="tag m">' + esc(x.statut) + '</span></td></tr>').join('') + '</tbody></table></div></details>';
     }
     h += '<div class="card"><h2>Relevés signalés (les plus récents)</h2><div class="scroll"><table class="t"><thead><tr><th>N°</th><th>Compteur</th><th>Mois</th><th class="n">Index</th><th>Contrôle</th><th></th></tr></thead><tbody>'
-      + (d.signales.length ? d.signales.map(x => '<tr><td>' + esc(x.num) + '</td><td>' + esc(x.designation) + '<div class="muted" style="font-size:11.5px">' + esc(x.localisation) + '</div></td><td>' + moisC(x.per) + '</td><td class="n">' + fr(x.index) + '</td><td><span class="tag' + (/confirmé/i.test(x.ctrl) ? ' m' : '') + '">' + esc(x.ctrl) + '</span></td>'
-        + '<td class="n">' + btnCorr(x.num, x.per, x.date) + '</td></tr>').join('')
+      + (d.signales.length ? d.signales.map(x => '<tr><td>' + esc(x.num) + '</td><td>' + esc(x.designation) + '<div class="muted" style="font-size:11.5px">' + esc(x.localisation) + '</div></td><td>' + moisC(x.per) + '</td><td class="n">' + fr(x.index) + '</td><td>' + tagCtrl(x) + '</td>'
+        + '<td class="n"><div class="acts">' + (x.ctrl === 'Saut confirmé' ? btnValid(x.num, x.per) : '') + btnCorr(x.num, x.per, x.date) + '</div></td></tr>').join('')
         : '<tr><td colspan="6" class="empty">Aucun relevé signalé.</td></tr>')
-      + '</tbody></table></div><p class="muted" style="font-size:12px;margin:8px 0 0">« Corriger » ouvre le relevé concerné pour ressaisir le bon index.</p></div>';
+      + '</tbody></table></div><p class="muted" style="font-size:12px;margin:8px 0 0">« Saut confirmé par le releveur » : la conso est très au-dessus de l\'habitude du compteur et le releveur a confirmé son index. '
+      + '« Valider l\'écart » (service Bâtiment) l\'accepte : il n\'apparaît plus « à vérifier » dans les devis. « Corriger » ouvre le relevé pour ressaisir le bon index.</p></div>';
     $('#ctrl').innerHTML = h;
   });
 }
@@ -758,7 +778,10 @@ function renderDevis(){
     const ko = err => { b.disabled = false; b.textContent = 'Éditer le devis (PDF + Excel)'; toast('Erreur : ' + (err && err.message || err)); };
     call('getDevisApercu', [$('#dv-per').value, $('#dv-cli').value, dvTarifsForm()], ap => {
       renderDevisApercu(ap);
-      if (ap.alertes.length && !confirm(ap.alertes.length + ' relevé(s) à vérifier (voir l\'aperçu) : leur consommation n\'est pas comptée.\nÉditer le devis quand même ?')) {
+      const avert = [];
+      if (ap.alertes.length) avert.push(ap.alertes.length + ' relevé(s) à corriger : leur consommation n\'est pas comptée.');
+      if (ap.aValider.length) avert.push(ap.aValider.length + ' écart(s) pas encore validé(s) : leur consommation est comptée.');
+      if (avert.length && !confirm(avert.join('\n') + '\nÉditer le devis quand même ?')) {
         b.disabled = false; b.textContent = 'Éditer le devis (PDF + Excel)'; return;
       }
       b.textContent = 'Édition en cours…';
@@ -789,7 +812,10 @@ function renderDevisApercu(d){
   let h = '<div class="kpis" style="margin-top:12px"><div class="kpi"><span>Total HT</span><b>' + dvEur(d.totalHT) + '</b></div>'
     + '<div class="kpi"><span>TVA</span><b>' + dvEur(d.tva) + '</b></div><div class="kpi"><span>Total TTC</span><b>' + dvEur(d.totalTTC) + '</b></div></div>'
     + (d.dateReleve ? '<div class="muted" style="margin:6px 0">Relevés effectués par DALKIA le ' + esc(d.dateReleve) + '</div>' : '')
-    + (d.alertes.length ? '<div class="msg warn"><b>' + d.alertes.length + ' relevé(s) à vérifier</b> – consommation non comptée tant que l\'index n\'est pas corrigé :<br>' + d.alertes.map(esc).join('<br>') + '</div>' : '')
+    + (d.alertes.length ? '<div class="msg warn"><b>' + d.alertes.length + ' relevé(s) à corriger</b> – consommation <b>non comptée</b> tant que l\'index n\'est pas corrigé :<br>' + d.alertes.map(esc).join('<br>') + '</div>' : '')
+    + (d.aValider.length ? '<div class="msg warn"><b>' + d.aValider.length + ' écart(s) à valider</b> – saut confirmé par le releveur, consommation <b>comptée</b> dans le devis. '
+      + 'Si le chiffre est plausible, valide-le ; sinon corrige l\'index dans l\'onglet Contrôles.'
+      + '<div class="dv-val">' + d.aValider.map(a => '<div><span>' + esc(a.txt) + '</span>' + btnValid(a.num, a.per) + '</div>').join('') + '</div></div>' : '')
     + '<div class="scroll"><table class="t"><thead><tr><th>Catégorie</th><th class="n">Index préc.</th><th class="n">Index actuel</th><th class="n">Quantité</th><th class="n">P.U. HT</th><th class="n">Total HT</th></tr></thead><tbody>';
   d.lieux.forEach(L => {
     h += '<tr class="dv-lieu"><td colspan="5">' + esc(L.lieu) + '</td><td class="n">' + dvEur(L.sousTotal) + '</td></tr>';
@@ -1066,7 +1092,7 @@ async function fabriquerExportIndex(data) {
     pers.forEach((k, p) => {
       const r = g[k]; if (!r) return;
       const cell = row.getCell(FIX.length + 1 + p), ctrl = String(r.ctrl || '');
-      const signale = ctrl && !/Changement|confirmé/i.test(ctrl);
+      const signale = ctrl && !/Changement|confirmé|validé/i.test(ctrl);
       if (signale) cell.fill = fill('#fbf0d9'); else if (r.index === null) cell.fill = fill('#eeeeee');
       const note = [ctrl, r.statut && r.statut !== 'OK' ? 'Statut : ' + r.statut : '', r.com ? 'Commentaire : ' + r.com : '',
         r.qui ? 'Relevé par ' + r.qui + (r.date ? ' le ' + fr2(r.date) : '') : ''].filter(String).join('\n');
@@ -1129,6 +1155,30 @@ async function exporterIndex(){
       });
     } catch (e) { toast('Erreur : ' + (e && e.message || e)); }
   }, x => { fin(); z.innerHTML = ''; toast('Erreur : ' + (x && x.message || x)); });
+}
+function btnValid(num, per){
+  return '<button type="button" class="btn valid" style="height:30px;padding:0 10px;font-size:12px" data-num="' + esc(num) + '" data-per="' + esc(String(per).slice(0, 10)) + '">Valider l\'écart</button>';
+}
+function tagCtrl(x){
+  if (x.ctrl === 'Écart validé') return '<span class="tag ok" title="' + esc((x.valPar ? 'Validé par ' + x.valPar : '') + (x.valLe ? ' le ' + jour(x.valLe) : '')) + '">Écart validé' + (x.valPar ? ' · ' + esc(x.valPar) : '') + '</span>';
+  return '<span class="tag' + (x.ctrl === 'Saut confirmé' ? ' m' : '') + '">' + esc(M.libCtrl(x.ctrl)) + '</span>';
+}
+/* Valider un écart est réservé au service Bâtiment (même code que l'onglet Devis). */
+async function exigerCodeBatiment(){
+  if (devisOuvert()) return true;
+  const c = (prompt('Valider un écart : code du service Bâtiment') || '').trim();
+  if (!c) return false;
+  if (await sha256(c) !== DEVIS_CODE_SHA) { toast('Code incorrect'); return false; }
+  store.set('rc_devis_ok', DEVIS_CODE_SHA); return true;
+}
+async function validerEcart(b){
+  if (!(await exigerCodeBatiment())) return;
+  b.disabled = true; b.textContent = '…';
+  call('validerEcart', [b.dataset.num, b.dataset.per], () => {
+    toast('Écart validé (compteur n° ' + b.dataset.num + ')');
+    if ($('#dv-ap') && $('#dv-per').value && $('#dv-prev').innerHTML) $('#dv-ap').click();
+    if ($('#ctrl').innerHTML) chargerCtrl();
+  }, e => { b.disabled = false; b.textContent = 'Valider l\'écart'; toast('Erreur : ' + (e && e.message || e)); });
 }
 function btnCorr(num, per, date){
   if (!num || !per) return '';
@@ -1213,9 +1263,9 @@ function chargerHist(num){
     $('#hist').innerHTML = '<div class="card"><h2>' + esc(c.designation) + ' <span class="chip ' + esc(c.type) + '">' + esc(c.type) + '</span> <span class="num">n° ' + esc(c.num) + '</span></h2>'
       + '<div class="loc">' + esc(c.localisation) + ' · ' + esc(c.secteur) + '</div>'
       + '<div class="scroll"><table class="t"><thead><tr><th>Mois</th><th class="n">Index</th><th class="n">Conso (' + esc(c.unite) + ')</th><th class="hide-sm" style="width:30%"></th><th>Statut</th><th></th></tr></thead><tbody>'
-      + l.map(r => '<tr' + (r.ctrl && !/Changement|confirmé/.test(r.ctrl) ? ' class="hl"' : '') + '><td>' + moisC(r.per) + '<div class="muted" style="font-size:11px">' + jour(r.date) + ' · ' + esc(r.qui) + '</div></td><td class="n">' + fr(r.index) + '</td><td class="n">' + fr(r.conso) + '</td>'
+      + l.map(r => '<tr' + (r.ctrl && !/Changement|confirmé|validé/.test(r.ctrl) ? ' class="hl"' : '') + '><td>' + moisC(r.per) + '<div class="muted" style="font-size:11px">' + jour(r.date) + ' · ' + esc(r.qui) + '</div></td><td class="n">' + fr(r.index) + '</td><td class="n">' + fr(r.conso) + '</td>'
         + '<td class="hide-sm"><div style="height:8px;border-radius:2px;background:var(--blue);width:' + ((r.conso || 0) / mx * 100) + '%"></div></td>'
-        + '<td>' + (r.statut && r.statut !== 'OK' ? '<span class="tag m">' + esc(r.statut) + '</span> ' : '') + (r.ctrl ? '<span class="tag">' + esc(r.ctrl) + '</span>' : '') + (r.com ? '<div class="muted" style="font-size:11px">' + esc(r.com) + '</div>' : '') + '</td>'
+        + '<td>' + (r.statut && r.statut !== 'OK' ? '<span class="tag m">' + esc(r.statut) + '</span> ' : '') + (r.ctrl ? tagCtrl(r) : '') + (r.com ? '<div class="muted" style="font-size:11px">' + esc(r.com) + '</div>' : '') + '</td>'
         + '<td class="n">' + btnCorr(c.num, r.per, r.date) + '</td></tr>').join('')
       + '</tbody></table></div></div>';
   });
