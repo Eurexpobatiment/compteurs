@@ -916,7 +916,7 @@ function renderEau(d, root){
     + '<div class="kpi"><b>' + fr(d.gen[n], 0) + '</b><span>Arrivées générales (m³) · ' + moisC(last) + '<br>' + var_(d.gen[n], moy(d.gen)) + '</span></div>'
     + '<div class="kpi"><b>' + fr(d.div[n], 0) + '</b><span>Sous-compteurs (m³)</span></div>'
     + '<div class="kpi"><b>' + fr(d.ecart[n], 0) + '</b><span>Non comptabilisé (m³)' + (d.refEcart != null ? '<br>habituel ≈ ' + fr(d.refEcart, 0) : '') + '</span></div>'
-    + '<div class="kpi"><b>' + d.alertes.length + '</b><span>Alertes</span></div></div>';
+    + '<div class="kpi"><b>' + d.alertes.filter(a => a.niveau !== 'info').length + '</b><span>Alertes' + (d.alertes.some(a => a.salons) ? '<br>hors salons' : '') + '</span></div></div>';
   if (d.salonsMois && d.salonsMois.length) h += '<div class="card mb" style="font-size:13px">🎪 <b>Mois avec salons</b> (' + esc(d.salonsMois.join(', ')) + ') : les hausses de consommation sont considérées normales. Seule l\'eau consommée hors salon est signalée.</div>';
   else if (d.salonsLus) h += '<div class="card mb" style="font-size:13px">Aucun salon ce mois-ci sur le planning : toute hausse est à vérifier (fuite possible).</div>';
   if (d.alertes.length) {
@@ -934,7 +934,7 @@ function renderEau(d, root){
     h += '<tr><td colspan="5" style="background:var(--blue-soft);font-weight:600;font-size:12px">' + esc(ro) + '</td></tr>';
     l.forEach(c => {
       const sm = Math.max.apply(null, c.conso.map(x => x || 0)) || 1;
-      h += '<tr' + (c.alerte ? ' class="hl"' : '') + '><td>' + esc(c.designation) + ' <span class="num">n° ' + esc(c.num) + '</span><div class="muted" style="font-size:11.5px">' + esc(c.localisation) + '</div></td>'
+      h += '<tr' + (c.alerte && c.alerte !== 'Salons' ? ' class="hl"' : '') + '><td>' + esc(c.designation) + ' <span class="num">n° ' + esc(c.num) + '</span><div class="muted" style="font-size:11.5px">' + esc(c.localisation) + '</div></td>'
         + '<td class="n"><b>' + fr(c.dernier, 1) + '</b></td><td class="n hide-sm">' + fr(c.ref, 1) + '</td>'
         + '<td class="hide-sm"><span class="spark">' + c.conso.slice(-12).map(x => '<i style="height:' + Math.max(1, (x || 0) / sm * 18) + 'px"></i>').join('') + '</span></td>'
         + '<td>' + (c.alerte ? '<span class="tag' + (c.alerte === 'Continu' ? ' m' : '') + '"' + (c.alerte === 'Salons' ? ' style="background:#e5e7eb;color:#374151" title="Hausse pendant un mois avec salons : considérée normale"' : '') + '>' + esc(c.alerte) + '</span>' : '') + '</td></tr>';
