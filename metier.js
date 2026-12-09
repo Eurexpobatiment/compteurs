@@ -444,7 +444,10 @@ function getDevisInit(docs, config, registre) {
     historique: dvHistorique(registre),
   };
 }
-function dvCalcul(docs, config, perIso, client, t) {
+/** corr (facultatif) : corrections manuelles de la facture, { num: { iPrev, iCur, conso, motif } }
+ *  (ex. changement de compteur) — elles remplacent les index / la conso calculés pour cette ligne. */
+function dvCalcul(docs, config, perIso, client, t, corr) {
+  corr = corr || {};
   const cfg = dvCompteurs(docs, config).filter(c => c.facture && c.client === client);
   const byNum = parCompteur(lireReleves(docs));
   const m = String(perIso).match(/^(\d{4})-(\d{2})/);
@@ -461,7 +464,7 @@ function dvCalcul(docs, config, perIso, client, t) {
     const liste = byNum[c.num] || [];
     const cur = liste.filter(r => r.per && r.per.getTime() === per.getTime()).pop() || null;
     const prev = indexPrecedent(liste, per);
-    const iPrev = prev ? prev.index : null, iCur = cur ? cur.index : null;
+    let iPrev = prev ? prev.index : null, iCur = cur ? cur.index : null;
     const notes = [];
     let alerte = '', avalider = '', conso = null;
     if (cur && cur.conso !== null && !isNaN(cur.conso)) conso = cur.conso;
@@ -471,8 +474,23 @@ function dvCalcul(docs, config, perIso, client, t) {
     else if (cur.statut && cur.statut !== 'OK') notes.push(cur.statut);
     if (cur && cur.ctrl && !alerte) {
       if (cur.ctrl === 'Écart validé') notes.push('Écart validé' + (cur.valPar ? ' par ' + cur.valPar : ''));
-      else if (cur.ctrl === 'Changement compteur') notes.push('Changement compteur');
+      else if (cur.ctrl === 'Changement compteur') { if (notes.indexOf('Changement compteur') < 0) notes.push('Changement compteur'); }
       else avalider = libCtrl(cur.ctrl) + ' (conso comptée)';
+    }
+    const auto = { iPrev, iCur, conso };
+    const cx = corr[c.num];
+    let manuel = false, motif = '';
+    if (cx) {
+      const nb = v => v === '' || v === null || v === undefined || isNaN(Number(v)) ? null : Number(v);
+      const cp = nb(cx.iPrev), cc = nb(cx.iCur), cq = nb(cx.conso);
+      if (cp !== null || cc !== null || cq !== null) {
+        manuel = true; motif = String(cx.motif || '').trim();
+        if (cp !== null) iPrev = cp;
+        if (cc !== null) iCur = cc;
+        conso = cq !== null ? cq : (iPrev !== null && iCur !== null ? dvR(iCur - iPrev, 3) : conso);
+        alerte = ''; avalider = '';
+        notes.unshift('✏ Corrigé manuellement' + (motif ? ' : ' + motif : ''));
+      }
     }
     if (alerte) notes.unshift('⚠ ' + alerte);
     else if (avalider) notes.unshift('⚠ ' + avalider);
@@ -485,7 +503,8 @@ function dvCalcul(docs, config, perIso, client, t) {
     const prix = pu[c.cat] || 0;
     const ligne = { num: c.num, cat: c.cat, iPrev, iCur, conso, coef: c.coef || 1, qte,
       unite: c.cat === 'ELECTRICITE' || gaz ? 'kWh' : 'm³', uniteIdx: gaz ? 'm³' : (c.cat === 'ELECTRICITE' ? 'kWh' : 'm³'),
-      pu: prix, total: dvR(qte * prix, 2), notes: notes.join(' · '), alerte: alerte || avalider, compte: !alerte };
+      pu: prix, total: dvR(qte * prix, 2), notes: notes.join(' · '), alerte: alerte || avalider, compte: !alerte,
+      manuel, motif, auto, changement: !!(cur && cur.ctrl === 'Changement compteur'), lieu: c.lieu };
     if (alerte) alertes.push(c.lieu + ' – ' + c.cat + ' : ' + alerte);
     else if (avalider) aValider.push({ num: c.num, per: iso(per), txt: c.lieu + ' – ' + c.cat + ' : ' + fmt(conso) + ' ' + (c.cat === 'ELECTRICITE' ? 'kWh' : 'm³') + ' (index ' + iCur + ')' });
     if (!(c.lieu in idx)) { idx[c.lieu] = lieux.length; lieux.push({ lieu: c.lieu, lignes: [], sousTotal: 0 }); }
@@ -500,7 +519,7 @@ function dvCalcul(docs, config, perIso, client, t) {
   return { perIso: iso(per), perLbl: dvMoisLbl(perIso), client, lieux, lignesCount: n, pu, tarifs: t, alertes, aValider,
     dateReleve: dateReleve ? frDate(dateReleve) : '', totalHT, tva, totalTTC: dvR(totalHT + tva, 2) };
 }
-function getDevisApercu(docs, config, perIso, client, tarifs) { return dvCalcul(docs, config, perIso, client, dvTarifsFusion(config, client, tarifs)); }
+function getDevisApercu(docs, config, perIso, client, tarifs, corr) { return dvCalcul(docs, config, perIso, client, dvTarifsFusion(config, client, tarifs), corr); }
 /** Numéro suivant d'après le registre (DEV-CH-AAAA-001…) */
 function dvNumero(registre, now) {
   const pre = DV.PREFIXE + '-' + (now || new Date()).getFullYear() + '-';

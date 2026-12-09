@@ -148,6 +148,14 @@ table.t tr.dv-lieu td{background:var(--blue-soft);font-weight:600}
 .dv-cat{display:inline-block;padding:1px 6px;border-radius:5px;font-size:11.5px}
 .dv-cat.ELC{background:var(--elc)}.dv-cat.EAU{background:var(--eau)}.dv-cat.GAZ{background:var(--gaz)}
 .dv-cpt select,.dv-cpt .inp{height:32px;font-size:12px;padding:0 6px}.dv-cpt .inp{width:70px}
+.dv-ed{border:1px solid var(--line,#e4e4e0);background:#fff;border-radius:7px;padding:2px 7px;font-size:12px;cursor:pointer;white-space:nowrap}
+.dv-ed.chg{border-color:var(--amber,#d97706);color:var(--amber,#d97706);font-weight:600}
+.dv-ed.on{background:var(--blue-soft,#e8f0fb);border-color:var(--blue,#2f74d0);color:var(--blue,#2f74d0)}
+table.t tr.dv-man td{background:#fffbea}
+table.t tr.dv-form td{background:var(--blue-soft,#e8f0fb)}
+.dv-fg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;align-items:end}
+.dv-fg .inp{width:100%;min-width:0;height:34px}
+.dv-fg .full{grid-column:1/-1}
 
 /* Export index → Drive */
 .ex-box{margin-top:10px;border:1px solid var(--line);border-radius:8px;padding:10px;background:#fff}
@@ -400,10 +408,14 @@ const API = {
     CONFIG = cfg;
     return M.dvCompteurs(DOCS, cfg);
   },
-  getDevisApercu: async (per, client, tarifs) => { await pretDocs; await pretConfig; return M.getDevisApercu(DOCS, CONFIG, per, client, tarifs); },
-  genererDevis: async (per, client, objet, tarifs) => {
+  getDevisApercu: async (per, client, tarifs, corr) => { await pretDocs; await pretConfig; return M.getDevisApercu(DOCS, CONFIG, per, client, tarifs, corr); },
+  genererDevis: async (per, client, objet, tarifs, corr) => {
     const t = (await API.saveDevisTarifs(client, tarifs || {}))[client];
-    const d = M.dvCalcul(DOCS, CONFIG, per, client, t);
+    const d = M.dvCalcul(DOCS, CONFIG, per, client, t, corr);
+    // corrections manuelles gardées avec le devis dans le registre (traçabilité)
+    const corrections = [];
+    d.lieux.forEach(L => L.lignes.forEach(l => { if (l.manuel) corrections.push({ num: l.num, lieu: L.lieu, cat: l.cat, iPrev: l.iPrev, iCur: l.iCur, conso: l.conso, motif: l.motif || '',
+      auto: { iPrev: l.auto.iPrev, iCur: l.auto.iCur, conso: l.auto.conso } }); }));
     if (!d.lignesCount) throw new Error('Aucune consommation à facturer pour ' + client + ' sur ' + d.perLbl + '.');
     const regRef = F.doc(db, 'CptConfig', 'registre');
     // numéro réservé dans le registre (transaction : deux devis édités en même temps n'ont pas le même numéro)
@@ -412,7 +424,7 @@ const API = {
       const liste = s.exists() && Array.isArray(s.data().liste) ? s.data().liste.slice() : [];
       const numero = M.dvNumero({ liste });
       liste.push({ numero, edite: new Date().toISOString(), client, periode: d.perLbl, totalHT: d.totalHT, tva: d.tva, totalTTC: d.totalTTC,
-        tarifs: d.tarifs, par: auth.currentUser ? auth.currentUser.uid : '' });
+        tarifs: d.tarifs, par: auth.currentUser ? auth.currentUser.uid : '', corrections });
       tx.set(regRef, { liste });
       return numero;
     }), 20000, 'Pas de connexion : l\'édition d\'un devis demande internet.');
@@ -766,17 +778,13 @@ function renderDevis(){
     }));
     call('saveDevisCompteurs', [lignes], c => { S.devis.compteurs = c; toast('Compteurs enregistrés'); });
   });
-  $('#dv-ap').addEventListener('click', () => {
-    if (!$('#dv-per').value) return toast('Aucune période disponible');
-    $('#dv-prev').innerHTML = '<div class="empty"><div class="spin"></div></div>';
-    call('getDevisApercu', [$('#dv-per').value, $('#dv-cli').value, dvTarifsForm()], renderDevisApercu, e => { $('#dv-prev').innerHTML = ''; toast('Erreur : ' + (e && e.message || e)); });
-  });
+  $('#dv-ap').addEventListener('click', () => dvApercu(true));
   $('#dv-gen').addEventListener('click', e => {
     if (!$('#dv-per').value) return toast('Aucune période disponible');
     const b = e.target; b.disabled = true; b.textContent = 'Vérification…';
     $('#dv-res').innerHTML = '';
     const ko = err => { b.disabled = false; b.textContent = 'Éditer le devis (PDF + Excel)'; toast('Erreur : ' + (err && err.message || err)); };
-    call('getDevisApercu', [$('#dv-per').value, $('#dv-cli').value, dvTarifsForm()], ap => {
+    call('getDevisApercu', [$('#dv-per').value, $('#dv-cli').value, dvTarifsForm(), dvCorr()], ap => {
       renderDevisApercu(ap);
       const avert = [];
       if (ap.alertes.length) avert.push(ap.alertes.length + ' relevé(s) à corriger : leur consommation n\'est pas comptée.');
@@ -790,7 +798,7 @@ function renderDevis(){
   });
 }
 function dvEditer(b, ko){
-    call('genererDevis', [$('#dv-per').value, $('#dv-cli').value, $('#dv-obj').value.trim(), dvTarifsForm()], r => {
+    call('genererDevis', [$('#dv-per').value, $('#dv-cli').value, $('#dv-obj').value.trim(), dvTarifsForm(), dvCorr()], r => {
       b.disabled = false; b.textContent = 'Éditer le devis (PDF + Excel)';
       S.devis.historique = r.historique; renderDevisHist();
       $('#dv-res').innerHTML = '<div class="fb ok dv-ok"><b>Devis ' + esc(r.numero) + '</b> · ' + dvEur(r.totalHT) + ' HT · ' + dvEur(r.totalTTC) + ' TTC'
@@ -807,8 +815,55 @@ function dvDl(f){
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   } catch (e) { window.open(f.url, '_blank'); }
 }
+/* Corrections manuelles de la facture (ex. changement de compteur) : par client et par période,
+   gardées sur l'appareil jusqu'à l'édition du devis, puis enregistrées avec le devis dans le registre. */
+function dvCorrTout(){ if (!S.dvCorr) { try { S.dvCorr = JSON.parse(store.get('rc_dv_corr') || '{}') || {}; } catch (e) { S.dvCorr = {}; } } return S.dvCorr; }
+function dvCorr(){ const k = $('#dv-cli').value + '|' + $('#dv-per').value, t = dvCorrTout(); return t[k] = t[k] || {}; }
+function dvCorrSave(){ const t = dvCorrTout(); Object.keys(t).forEach(k => { if (!Object.keys(t[k]).length) delete t[k]; }); store.set('rc_dv_corr', JSON.stringify(t)); }
+function dvApercu(spin){
+  if (!$('#dv-per').value) return toast('Aucune période disponible');
+  if (spin) $('#dv-prev').innerHTML = '<div class="empty"><div class="spin"></div></div>';
+  call('getDevisApercu', [$('#dv-per').value, $('#dv-cli').value, dvTarifsForm(), dvCorr()], renderDevisApercu, e => { $('#dv-prev').innerHTML = ''; toast('Erreur : ' + (e && e.message || e)); });
+}
+function dvFormCorr(tr, l){
+  const old = $('#dv-prev tr.dv-form'); const memeLigne = old && old.dataset.num === l.num; if (old) old.remove();
+  $('#dv-prev').querySelectorAll('.dv-ed.on').forEach(b => { if (!b.closest('tr').classList.contains('dv-man')) b.classList.remove('on'); });
+  if (memeLigne) return;
+  const c = dvCorr()[l.num] || {}, u = l.uniteIdx;
+  const v = x => x == null ? '' : esc(String(x).replace('.', ','));
+  const f = document.createElement('tr'); f.className = 'dv-form'; f.dataset.num = l.num;
+  f.innerHTML = '<td colspan="7"><b>Corriger la ligne ' + esc(l.cat) + ' – compteur n° ' + esc(l.num) + '</b>'
+    + (l.changement ? '<div class="muted" style="margin:4px 0">Changement de compteur ce mois-ci : l\'appli compte (index final de l\'ancien − index précédent) + index du nouveau = <b>' + fr(l.auto.conso) + ' ' + u + '</b>. '
+      + 'Mets ci-dessous les index et/ou la consommation à faire figurer sur la facture.</div>' : '')
+    + '<div class="dv-fg" style="margin-top:6px">'
+    + '<div><label class="f">Index précédent</label><input class="inp" inputmode="decimal" data-k="iPrev" value="' + v(c.iPrev != null && c.iPrev !== '' ? c.iPrev : l.iPrev) + '"></div>'
+    + '<div><label class="f">Index actuel</label><input class="inp" inputmode="decimal" data-k="iCur" value="' + v(c.iCur != null && c.iCur !== '' ? c.iCur : l.iCur) + '"></div>'
+    + '<div><label class="f">Consommation (' + u + ')</label><input class="inp" inputmode="decimal" data-k="conso" placeholder="auto : actuel − précédent" value="' + v(c.conso) + '"></div>'
+    + '<div class="full"><label class="f">Motif (repris sur le devis)</label><input class="inp" data-k="motif" placeholder="ex. Changement de compteur le 12/11" value="' + esc(c.motif || (l.changement ? 'Changement de compteur' : '')) + '"></div>'
+    + '</div><div class="muted" style="font-size:11.5px;margin-top:4px">Consommation vide = index actuel − index précédent. Le coefficient' + (l.cat === 'GAZ' ? ' et la conversion gaz (m³ → kWh) s\'appliquent' : ' s\'applique') + ' ensuite comme d\'habitude.</div>'
+    + '<div class="dv-act"><button class="btn" data-a="ok">Appliquer</button>' + (l.manuel ? '<button class="btn sec" data-a="raz">Revenir au calcul automatique</button>' : '') + '<button class="btn sec" data-a="x">Fermer</button></div></td>';
+  tr.after(f);
+  f.querySelector('[data-a="x"]').addEventListener('click', () => { f.remove(); if (!l.manuel) tr.querySelector('.dv-ed').classList.remove('on'); });
+  const raz = f.querySelector('[data-a="raz"]');
+  if (raz) raz.addEventListener('click', () => { delete dvCorr()[l.num]; dvCorrSave(); toast('Ligne remise au calcul automatique'); dvApercu(); });
+  f.querySelector('[data-a="ok"]').addEventListener('click', () => {
+    const val = k => String(f.querySelector('[data-k="' + k + '"]').value).trim();
+    const n = {};
+    for (const k of ['iPrev', 'iCur', 'conso']) {
+      const s = val(k); if (s === '') { n[k] = ''; continue; }
+      const x = nombre(s); if (x === null) { toast('Valeur invalide : ' + s); f.querySelector('[data-k="' + k + '"]').select(); return; }
+      n[k] = x;
+    }
+    if (n.conso === '' && (n.iPrev === '' || n.iCur === '')) return toast('Indiquer les deux index ou la consommation');
+    if (n.conso === '' && n.iCur < n.iPrev) return toast('Index actuel inférieur au précédent : saisir la consommation à facturer');
+    n.motif = val('motif');
+    dvCorr()[l.num] = n; dvCorrSave(); toast('Correction appliquée au devis'); dvApercu();
+  });
+  setTimeout(() => { const i = f.querySelector('[data-k="' + (l.changement ? 'conso' : 'iCur') + '"]'); i.focus(); i.select(); }, 30);
+}
 function renderDevisApercu(d){
   if (!d.lignesCount) { $('#dv-prev').innerHTML = '<div class="empty">Aucun compteur facturé pour ce client.</div>'; return; }
+  const nMan = d.lieux.reduce((s, L) => s + L.lignes.filter(l => l.manuel).length, 0);
   let h = '<div class="kpis" style="margin-top:12px"><div class="kpi"><span>Total HT</span><b>' + dvEur(d.totalHT) + '</b></div>'
     + '<div class="kpi"><span>TVA</span><b>' + dvEur(d.tva) + '</b></div><div class="kpi"><span>Total TTC</span><b>' + dvEur(d.totalTTC) + '</b></div></div>'
     + (d.dateReleve ? '<div class="muted" style="margin:6px 0">Relevés effectués par DALKIA le ' + esc(d.dateReleve) + '</div>' : '')
@@ -816,17 +871,26 @@ function renderDevisApercu(d){
     + (d.aValider.length ? '<div class="msg warn"><b>' + d.aValider.length + ' écart(s) à valider</b> – saut confirmé par le releveur, consommation <b>comptée</b> dans le devis. '
       + 'Si le chiffre est plausible, valide-le ; sinon corrige l\'index dans l\'onglet Contrôles.'
       + '<div class="dv-val">' + d.aValider.map(a => '<div><span>' + esc(a.txt) + '</span>' + btnValid(a.num, a.per) + '</div>').join('') + '</div></div>' : '')
-    + '<div class="scroll"><table class="t"><thead><tr><th>Catégorie</th><th class="n">Index préc.</th><th class="n">Index actuel</th><th class="n">Quantité</th><th class="n">P.U. HT</th><th class="n">Total HT</th></tr></thead><tbody>';
+    + (nMan ? '<div class="msg" style="margin:6px 0;background:#fffbea"><b>✏ ' + nMan + ' ligne(s) corrigée(s) à la main</b> – elles seront éditées telles quelles sur le devis.</div>' : '')
+    + '<div class="muted" style="font-size:12px;margin:6px 0">✏ sur une ligne : corriger à la main les index ou la consommation facturée (changement de compteur, erreur de relevé…).</div>'
+    + '<div class="scroll"><table class="t"><thead><tr><th>Catégorie</th><th class="n">Index préc.</th><th class="n">Index actuel</th><th class="n">Quantité</th><th class="n">P.U. HT</th><th class="n">Total HT</th><th></th></tr></thead><tbody>';
+  const L2 = {};
   d.lieux.forEach(L => {
-    h += '<tr class="dv-lieu"><td colspan="5">' + esc(L.lieu) + '</td><td class="n">' + dvEur(L.sousTotal) + '</td></tr>';
+    h += '<tr class="dv-lieu"><td colspan="5">' + esc(L.lieu) + '</td><td class="n">' + dvEur(L.sousTotal) + '</td><td></td></tr>';
     L.lignes.forEach(l => {
-      h += '<tr><td><span class="dv-cat ' + (l.cat === 'ELECTRICITE' ? 'ELC' : l.cat === 'GAZ' ? 'GAZ' : 'EAU') + '">' + esc(l.cat) + '</span>'
+      L2[l.num + '|' + l.cat] = l;
+      h += '<tr data-k="' + esc(l.num + '|' + l.cat) + '"' + (l.manuel ? ' class="dv-man"' : '') + '><td><span class="dv-cat ' + (l.cat === 'ELECTRICITE' ? 'ELC' : l.cat === 'GAZ' ? 'GAZ' : 'EAU') + '">' + esc(l.cat) + '</span>'
         + (l.coef !== 1 ? ' <span class="muted">×' + fr(l.coef) + '</span>' : '') + (l.notes ? '<div class="muted"' + (l.alerte ? ' style="color:var(--amber)"' : '') + '>' + esc(l.notes) + '</div>' : '') + '</td>'
         + '<td class="n">' + fr(l.iPrev, 0) + '</td><td class="n">' + fr(l.iCur, 0) + '</td><td class="n">' + fr(l.qte) + ' ' + l.unite + '</td>'
-        + '<td class="n">' + dvEur(l.pu, l.unite === 'kWh' ? 4 : 2) + '</td><td class="n">' + dvEur(l.total) + '</td></tr>';
+        + '<td class="n">' + dvEur(l.pu, l.unite === 'kWh' ? 4 : 2) + '</td><td class="n">' + dvEur(l.total) + '</td>'
+        + '<td class="n"><button type="button" class="dv-ed' + (l.manuel ? ' on' : (l.changement || l.alerte ? ' chg' : '')) + '" title="Corriger cette ligne à la main">'
+        + (l.manuel ? '✏ Corrigé' : (l.changement || l.alerte ? '✏ Corriger' : '✏')) + '</button></td></tr>';
     });
   });
   $('#dv-prev').innerHTML = h + '</tbody></table></div>';
+  $('#dv-prev').querySelectorAll('.dv-ed').forEach(b => b.addEventListener('click', () => {
+    const tr = b.closest('tr'); b.classList.add('on'); dvFormCorr(tr, L2[tr.dataset.k]);
+  }));
 }
 function renderDevisHist(){
   const H = S.devis.historique || [];
@@ -890,6 +954,8 @@ const dvTarifsTxt = t => 'Tarifs appliqués : électricité ' + dvE(t.elec, 4) +
   + dvE(t.eau * t.coefAdoucie) + ' HT/m³ (× ' + dvNb(t.coefAdoucie, 2) + ') · eau chaude adoucie ' + dvE(t.eau * t.coefChaude) + ' HT/m³ (× ' + dvNb(t.coefChaude, 2)
   + ') · gaz ' + dvE(t.gaz, 4) + ' HT/kWh (conversion ' + dvNb(t.convGaz, 2) + ' kWh/m³).';
 const DV_NOTE = "Quantités = (index actuel − index précédent) × coefficient, d'après les relevés mensuels de compteurs d'Eurexpo Lyon.";
+/* Lignes corrigées à la main (ex. changement de compteur) : repérées par * et expliquées en pied de devis */
+const dvNotesManuel = d => { const o = []; d.lieux.forEach(L => L.lignes.forEach(l => { if (l.manuel) o.push('* ' + L.lieu + ' – ' + l.cat + ' : quantité ajustée manuellement' + (l.motif ? ' (' + l.motif + ')' : '') + '.'); })); return o; };
 async function dvLogo() {
   const im = document.querySelector('header.top img');
   if (!im || !/^data:image\/png/.test(im.src)) return null;
@@ -938,7 +1004,7 @@ async function dvPdfPage(d) {
       const yy = y + rh * 0.72;
       doc.setFillColor(...hexRgb(DV_COUL[l.cat] || '#9E9E9E')); doc.rect(xs[1], y, 0.9, rh, 'F');
       doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(...INK);
-      txt(dvPt(l.cat), 1, yy); txt(dvNb(l.iPrev), 2, yy); txt(dvNb(l.iCur), 3, yy); txt(dvNb(l.qte, 2), 4, yy); txt(l.unite, 5, yy);
+      txt(dvPt(l.cat), 1, yy); txt(dvNb(l.iPrev), 2, yy); txt(dvNb(l.iCur), 3, yy); txt(dvNb(l.qte, 2) + (l.manuel ? ' *' : ''), 4, yy); txt(l.unite, 5, yy);
       txt(dvE(l.pu, l.unite === 'kWh' ? 4 : 2), 6, yy); txt(dvE(l.total), 7, yy);
       y += rh; doc.setDrawColor(...LIGNE); doc.setLineWidth(0.15); doc.line(xs[1], y, xs[8], y);
     });
@@ -957,7 +1023,7 @@ async function dvPdfPage(d) {
   tot('Total HT', dvE(d.totalHT), false); tot('TVA ' + dvNb(d.tarifs.tva, 1) + ' %', dvE(d.tva), false); tot('Total TTC', dvE(d.totalTTC), true, BLEU);
   // Pied
   doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(...GRIS);
-  const pied = doc.splitTextToSize(dvPt(dvTarifsTxt(d.tarifs)), CW).concat([dvPt(DV_NOTE)]);
+  const pied = doc.splitTextToSize(dvPt(dvTarifsTxt(d.tarifs)), CW).concat([dvPt(DV_NOTE)]).concat(dvNotesManuel(d).map(dvPt));
   doc.text(pied, M, Math.max(y + 2, H - 12 - pied.length * 3));
   return doc.output('blob');
 }
@@ -1008,6 +1074,7 @@ async function dvXlsxPage(d) {
       row.getCell(7).numFmt = '#,##0.0000 "€"'; row.getCell(8).numFmt = '#,##0.00 "€"';
       for (let j = 1; j <= 9; j++) row.getCell(j).border = B;
       if (l.notes) row.getCell(2).note = l.notes;
+      if (l.manuel) row.getCell(5).fill = fill('#FFF8E1');
       r++;
     });
     ws.mergeCells('A' + r0 + ':A' + (r - 1)); ws.mergeCells('I' + r0 + ':I' + (r - 1));
@@ -1024,6 +1091,7 @@ async function dvXlsxPage(d) {
   ws.getCell('I' + r).value = { formula: 'I' + rHT + '*$I$12/100', result: d.tva }; ws.getCell('I' + r).numFmt = '#,##0.00 "€"'; r++;
   tot('Total TTC', 'I' + rHT + '+I' + rTVA, d.totalTTC, true);
   r++; ws.mergeCells('A' + r + ':I' + r); ws.getCell('A' + r).value = DV_NOTE; ws.getCell('A' + r).font = { size: 8, color: { argb: 'FF6B6B70' } };
+  dvNotesManuel(d).forEach(x => { r++; ws.mergeCells('A' + r + ':I' + r); ws.getCell('A' + r).value = x; ws.getCell('A' + r).font = { size: 8, color: { argb: 'FF6B6B70' } }; });
   const buf = await wb.xlsx.writeBuffer();
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
