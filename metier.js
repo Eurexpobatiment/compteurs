@@ -249,14 +249,15 @@ function getHistorique(docs, num) {
 }
 
 // ───────────────────────── Synthèse eau / détection de fuites (Eau.gs)
-function getEau(docs) {
+/** salons (facultatif) : [{salon, debut:'AAAA-MM-JJ', fin}] de l'appli Conso. Un mois avec salons, les hausses sont normales (info). */
+function getEau(docs, salons) {
   const cpt = lireCompteurs(docs).filter(c => c.type === 'EAU' && c.actif)
     .map(c => ({ num: c.num, secteur: c.secteur, designation: c.designation, localisation: c.localisation, role: c.role || 'Divisionnaire' }));
   const rows = lireReleves(docs).map(r => ({ num: r.num, per: r.per, avecIndex: r.index !== null, conso: r.conso, ctrl: r.ctrl }));
-  return calculEau(cpt, rows);
+  return calculEau(cpt, rows, salons);
 }
 /** cpt : [{num, secteur, designation, localisation, role}] · rows : [{num, per:Date, avecIndex, conso|null, ctrl}] */
-function calculEau(cpt, rows) {
+function calculEau(cpt, rows, salons) {
   const NB_MOIS = 13;
   const key = d => d.getFullYear() * 12 + d.getMonth();
   const r1 = x => x === null ? null : Math.round(x * 10) / 10;
@@ -323,6 +324,17 @@ function calculEau(cpt, rows) {
       detail: 'Écart arrivées générales – sous-compteurs : ' + fr(eNow) + ' m³ contre ~' + fr(refEc) + ' m³/mois habituellement. À rapprocher du planning des salons ; hors salon, chercher une fuite sur le réseau.' });
   }
   res.refEcart = r1(refEc);
+  // Mois avec salons sur le planning : hausse considérée normale (passée en info) ; on n'alerte que sur l'eau consommée sans salon
+  if (Array.isArray(salons)) {
+    const d0 = toDate(dernier), d1 = toDate(dernier + 1), du = iso(d0), au = iso(new Date(d1.getFullYear(), d1.getMonth(), 0));
+    const vus = {}; res.salonsMois = salons.filter(x => x && x.debut && x.fin && String(x.debut).slice(0, 10) <= au && String(x.fin).slice(0, 10) >= du)
+      .sort((a, b) => String(a.debut).localeCompare(String(b.debut))).map(x => String(x.salon || '').trim()).filter(n => n && !vus[n] && (vus[n] = 1));
+    if (res.salonsMois.length) {
+      const HAUSSE = /habituellement à l'arrêt|forte hausse|débit continu|non comptabilisée/;
+      res.alertes.forEach(a => { if (HAUSSE.test(a.titre)) { a.niveau = 'info'; a.salons = true; a.detail += ' Mois avec salons : hausse considérée normale.'; } });
+      res.compteurs.forEach(c => { if (c.alerte) c.alerte = 'Salons'; });
+    }
+  }
   const rang = { haute: 0, moyenne: 1, info: 2 };
   res.alertes.sort((a, b) => rang[a.niveau] - rang[b.niveau]);
   return res;

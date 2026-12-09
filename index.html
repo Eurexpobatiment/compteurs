@@ -356,7 +356,9 @@ const API = {
   getPeriode: async per => { await pretDocs; return M.getPeriode(DOCS, per); },
   getControles: async per => { await pretDocs; return M.getControles(DOCS, per); },
   getHistorique: async num => { await pretDocs; return M.getHistorique(DOCS, num); },
-  getEau: async () => { await pretDocs; return M.getEau(DOCS); },
+  getEau: async () => { await pretDocs; let sal = [];
+    try { const q = await withTimeout(F.getDocs(F.collection(db, 'ConsoSalons')), 10000, 'salons'); sal = q.docs.map(d => d.data()).map(x => ({ salon: x.salon, debut: x.debut, fin: x.fin })); } catch (e) { sal = null; }
+    const d = M.getEau(DOCS, sal || undefined); d.salonsLus = !!sal; return d; },
 
   saveReleve: async p => {
     await pretDocs;
@@ -915,6 +917,8 @@ function renderEau(d, root){
     + '<div class="kpi"><b>' + fr(d.div[n], 0) + '</b><span>Sous-compteurs (m³)</span></div>'
     + '<div class="kpi"><b>' + fr(d.ecart[n], 0) + '</b><span>Non comptabilisé (m³)' + (d.refEcart != null ? '<br>habituel ≈ ' + fr(d.refEcart, 0) : '') + '</span></div>'
     + '<div class="kpi"><b>' + d.alertes.length + '</b><span>Alertes</span></div></div>';
+  if (d.salonsMois && d.salonsMois.length) h += '<div class="card mb" style="font-size:13px">🎪 <b>Mois avec salons</b> (' + esc(d.salonsMois.join(', ')) + ') : les hausses de consommation sont considérées normales. Seule l\'eau consommée hors salon est signalée.</div>';
+  else if (d.salonsLus) h += '<div class="card mb" style="font-size:13px">Aucun salon ce mois-ci sur le planning : toute hausse est à vérifier (fuite possible).</div>';
   if (d.alertes.length) {
     h += '<details class="banner"' + (d.alertes.some(a => a.niveau === 'haute') ? ' open' : '') + '><summary>▸ À vérifier (' + d.alertes.length + ') <span>— toucher pour afficher</span></summary><div style="margin-top:6px">'
       + d.alertes.map(a => '<div class="alert"><b><span class="lvl ' + a.niveau + '"></span>' + esc(a.titre) + '</b>' + esc(a.detail) + '</div>').join('') + '</div></details>';
@@ -933,7 +937,7 @@ function renderEau(d, root){
       h += '<tr' + (c.alerte ? ' class="hl"' : '') + '><td>' + esc(c.designation) + ' <span class="num">n° ' + esc(c.num) + '</span><div class="muted" style="font-size:11.5px">' + esc(c.localisation) + '</div></td>'
         + '<td class="n"><b>' + fr(c.dernier, 1) + '</b></td><td class="n hide-sm">' + fr(c.ref, 1) + '</td>'
         + '<td class="hide-sm"><span class="spark">' + c.conso.slice(-12).map(x => '<i style="height:' + Math.max(1, (x || 0) / sm * 18) + 'px"></i>').join('') + '</span></td>'
-        + '<td>' + (c.alerte ? '<span class="tag' + (c.alerte === 'Continu' ? ' m' : '') + '">' + esc(c.alerte) + '</span>' : '') + '</td></tr>';
+        + '<td>' + (c.alerte ? '<span class="tag' + (c.alerte === 'Continu' ? ' m' : '') + '"' + (c.alerte === 'Salons' ? ' style="background:#e5e7eb;color:#374151" title="Hausse pendant un mois avec salons : considérée normale"' : '') + '>' + esc(c.alerte) + '</span>' : '') + '</td></tr>';
     });
   });
   h += '</tbody></table></div></div>';
